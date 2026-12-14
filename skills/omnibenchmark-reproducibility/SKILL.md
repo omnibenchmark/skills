@@ -136,8 +136,8 @@ This is a separate, small plan. Do not reuse the real benchmark. It exists only
 to test this module and should run in minutes.
 
 - **Input:** one small but realistic dataset, fed in by a **fixture module**:
-  a local git repo holding the file and a `run.sh` that copies it to
-  `$output_dir/${name}_<suffix>`. It is deterministic by construction and
+  a local git repo holding the file and a `run.sh` that copies it to the
+  path `ob` passes as `--output <id>=<path>`. It is deterministic by construction and
   removes every upstream stage from the question. Use the stage input the
   real benchmark feeds the module, e.g. an existing `tests/data/` file of a
   sibling module. Stochastic behaviour can be absent at toy sizes, because
@@ -148,12 +148,12 @@ to test this module and should run in minutes.
   certified, referenced by local path. `ob run` refuses local paths without
   `--dirty`. That is safe here because both repos are clean clones at pinned
   commits, and the tier record names the commit.
-- **Output templates must match what the module writes.** At
-  `api_version: "0.7.0"` `--name` is the module's own id, so a module that
-  writes `<name>_x.tsv` needs `path: "{name}_x.tsv"`. A `{dataset}_x.tsv`
-  template (the 0.4.0 habit) makes the run fail on a missing output rather
-  than test anything. Keep the output ids of the real plan's stage. See
-  `omnibenchmark-plan`, "check `api_version`".
+- **Output ids must match the real plan's stage.** At `api_version: "0.8.0"`
+  the module gets `--output <id>=<path>` per declared output and writes exactly
+  there, so file names are constants (`embedding.tsv`); the node directory
+  carries the identity. A module that still builds its file name from
+  `--output_dir`/`--name` is pre-0.8 and fails on a missing output rather than
+  testing anything: migrate it first (`omnibenchmark-migrate`).
 - **Seed axis:** `random_seed: [1, 2]` on the module under test. The two seeds
   get two parameter hashes, so both arms are in one run.
 - **Solver axis:** if the module has several solvers, include each one
@@ -171,7 +171,7 @@ to test this module and should run in minutes.
 ```yaml
 id: repro_pc_scanpy
 version: "0.1.0"
-api_version: "0.7.0"
+api_version: "0.8.0"
 benchmarker: "Name <name@example.org>"
 software_backend: conda
 software_environments:
@@ -179,19 +179,19 @@ software_environments:
 stages:
   - id: DATA
     outputs:
-      - { id: normalized_selected_h5, path: "{name}_normalized_selected.h5" }
+      - { id: normalized_selected_h5, path: normalized_selected.h5 }
     modules:
       - id: fixture
         software_environment: scanpy
         repository: { url: /abs/path/fixture-data, commit: <sha> }
   - id: PCA
-    resources: { cores: 4 }         # ob 0.7.0 turns this into threads: 4
+    resources: { cores: 4 }         # ob >= 0.7 turns this into threads: 4
     inputs: [normalized_selected_h5]
     outputs:
-      - { id: embedding_tsv, path: "{name}_embedding.tsv" }
-      - { id: loadings_tsv,  path: "{name}_loadings.tsv" }
+      - { id: embedding_tsv, path: embedding.tsv }
+      - { id: loadings_tsv,  path: loadings.tsv }
     modules:
-      - id: pc-scanpy
+      - id: pc_scanpy
         software_environment: scanpy
         repository: { url: /abs/path/scanpy, commit: <sha>, entrypoint: pca }
         parameters:
@@ -204,8 +204,8 @@ The fixture's `run.sh`:
 
 ```sh
 #!/bin/sh
-while [ $# -gt 0 ]; do case "$1" in --output_dir) out=$2; shift 2;; --name) name=$2; shift 2;; *) shift;; esac; done
-mkdir -p "$out" && cp "$(dirname "$0")/data.h5" "$out/${name}_normalized_selected.h5"
+while [ $# -gt 0 ]; do case "$1" in --output) out=${2#*=}; shift 2;; *) shift;; esac; done
+mkdir -p "$(dirname "$out")" && cp "$(dirname "$0")/data.h5" "$out"
 ```
 
 Do not use `ob run -m`. It keeps only the first parameter expansion, which
@@ -217,27 +217,27 @@ drops the second seed. For plan grammar, see `omnibenchmark-plan`.
 ob run repro.yaml --dirty --cores 4 --out-dir rep1
 ob run repro.yaml --dirty --cores 4 --out-dir rep2
 C=skills/omnibenchmark-reproducibility/scripts/compare_runs.py
-OUT="--include *_embedding.tsv --include *_loadings.tsv --include *.h5"   # declared outputs
+OUT="--include *embedding.tsv --include *loadings.tsv --include *.h5"   # declared outputs
 
-python3 $C rep1/DATA rep2/DATA $OUT                       # replicates
-cd rep1/DATA/fixture/.default/PCA/pc-scanpy && ls         # one symlink per combination
-python3 $C blas_threads-1_..._random_seed-1_solver-randomized \
-           blas_threads-1_..._random_seed-2_solver-randomized $OUT   # seed 1 vs seed 2
+python3 $C rep1/by-params rep2/by-params $OUT             # replicates
+cd rep1/by-params/DATA.fixture && ls                      # one directory per combination
+python3 $C PCA.pc_scanpy.blas_threads-1_..._random_seed-1_solver-randomized \
+           PCA.pc_scanpy.blas_threads-1_..._random_seed-2_solver-randomized $OUT   # seed 1 vs seed 2
 ```
 
-`ob` 0.7.0 puts a readable symlink next to each hash directory, named after
-its parameters (`blas_threads-1_dense-true_n_components-50_random_seed-1_solver-full
--> .6687eaa2`). Compare through those. `compare_runs.py` does not follow them
-when walking a tree, so they are never counted twice. Every hash directory
-also has a `parameters.json`. Hashes are stable across `ob` versions: the same
-combination got the same hash, and byte-identical output, under 0.6.0 and
-0.7.0.
+From api 0.8.0 each node is one flat directory, `<stage>.<module>.<hash8>`,
+nested under its input's node (`rep1/DATA.fixture/PCA.pc_scanpy.00eb0c9e/`;
+no hash segment for a node without parameters). `ob run` also builds
+`out/by-params/`, the same tree with the hash replaced by the parameters
+(`PCA.pc_scanpy.random_seed-1_solver-full`), holding symlinks to the real
+files. Compare through it: `compare_runs.py` follows the file links and pairs
+the readable paths. Every node directory also has a `parameters.json`.
 
 **Always pass `--include` with the declared outputs.** Next to them, `ob` and
 the module write per-run files that are guaranteed to differ:
-`performance.txt` (Snakemake benchmark timings; `<name>_performance.txt`
-before 0.7.0), `obkit-events.jsonl`, `.logs/`, `.metadata/`, `Snakefile`, and
-the conda environment under `.snakemake/`. Without `--include` every
+`performance.txt` and `parameters.json` in every node directory,
+`obkit-events.jsonl`, and, at the top of `out/`, `.logs/`, `.metadata/`,
+`.modules/`, `Snakefile` and the conda environments. Without `--include` every
 replicate looks `DIFFERENT`.
 
 `compare_runs.py` pairs files by relative path. It prints `IDENTICAL`, `CLOSE`
@@ -265,8 +265,8 @@ Read the result in this order:
    `performance.txt` should rise with the threads. That is a clear signal
    only for arms dominated by BLAS; the scanpy `full` arm went from ~85% to
    ~216%, while the short `randomized` arm stayed under 100% either way. Do not
-   rely on `resources.cores` alone. `ob` 0.7.0 emits `threads:` from it, but
-   0.6.0 did not, and Snakemake then left `OMP_NUM_THREADS=1`. A module
+   rely on `resources.cores` alone: `ob` 0.6.0 emitted no `threads:` from it,
+   and Snakemake then left `OMP_NUM_THREADS=1`. A module
    without a thread flag gets one (§2) before it can be tiered across
    threads.
 5. **Platform** (A only): run the same plan with the same-lock export on a
@@ -294,7 +294,7 @@ Tier **B** at blas_threads 1 and 4 (C across thread counts: loadings ~1e-14).
 - arms: randomized seed-live; arpack and full seed-inert (exact solvers)
 - env: pixi.lock @ <sha>, exported --from-lock-file for linux-64, OpenBLAS 0.3.32
 - platform: linux-64, x86_64 (AMD Zen 4)
-- test: repro plan @ <sha>, 2 replicates x seeds {1,2} x solvers, ob 0.7.0, 2026-09-30
+- test: repro plan @ <sha>, 2 replicates x seeds {1,2} x solvers, ob 0.8.3, api 0.8.0, <date>
 - not tested: osx-arm64, MKL, GPU
 ```
 
@@ -306,7 +306,7 @@ invalidates the tier. Re-run §5 and update the record in the same PR.
 - `references/audit-checklist.md`: sources of variation by language and
   library, and how to control each one.
 - `references/worked-example-scanpy.md`: the whole procedure on a real
-  module under `ob` 0.7.0, including the thread test that looked like it passed
-  under 0.6.0 but hadn't.
+  module, including the thread test that looked like it passed under 0.6.0
+  but hadn't.
 - `scripts/compare_runs.py`: run-tree comparison (`--selftest` checks the script
   itself).

@@ -1,6 +1,6 @@
 ---
 name: omnibenchmark-module
-description: "Take an Omnibenchmark module from the `ob create module` scaffold to something that actually runs under a benchmark plan: scaffolding against a stage so the entrypoint's CLI is generated for you, replacing the single `default` entrypoint with named ones, adding envs/ + pixi.toml + LICENSE, fixing the CITATION.cff CHANGE_ME placeholders, writing the stage-contract invariants down as checks, running the module locally with `ob run -m`, and wiring GitHub CI. Use when asked to create a new module, add a stage or entrypoint to an existing one, make a scaffolded module runnable, or work out why a module fails under `ob run`. Also use to find an existing, reusable module in the obcommons registry before writing one, and before writing any module code, to decide with the author which stage, language and outputs are in scope."
+description: "Take an Omnibenchmark module from the `ob create module` scaffold to something that actually runs under a benchmark plan: scaffolding against a stage so the input flags are generated for you, porting the generated parser to the api 0.8.0 `--output id=path` contract, replacing the single `default` entrypoint with named ones, adding envs/ + pixi.toml + LICENSE, fixing the CITATION.cff CHANGE_ME placeholders, writing the stage-contract invariants down as checks, running the module locally with `ob run -m`, and wiring GitHub CI. Use when asked to create a new module, add a stage or entrypoint to an existing one, make a scaffolded module runnable, or work out why a module fails under `ob run`. Also use to find an existing, reusable module in the obcommons registry before writing one, and before writing any module code, to decide with the author which stage, language and outputs are in scope."
 ---
 
 # From scaffold to a module that runs
@@ -75,11 +75,11 @@ either/or, not open-ended:
 ## 1. Scaffold against the stage — never bare
 
 ```bash
-ob create module pca-mytool \
+ob create module pca_mytool \
   --benchmark ../split-stages-plan/benchmark_conda.yaml \
   --for-stage PCA \
   --non-interactive \
-  --name pca-mytool \
+  --name pca_mytool \
   --author-name "Jane Doe" \
   --author-email jane@example.org \
   --description "PCA via mytool" \
@@ -90,6 +90,7 @@ ob create module pca-mytool \
 | flag | why you care |
 | --- | --- |
 | `PATH` (first argument) | directory to create; `ob` git-inits it and makes an initial commit |
+| `--name` | becomes the module `id` in the printed plan snippet. From api 0.8.0 module ids must match `[A-Za-z_][A-Za-z0-9_]*`: `pca-mytool` is rejected by `ob validate plan` (verified, ob 0.8.3) |
 | `--benchmark` | plan YAML, path or URL. **Must** be given together with `--for-stage` — either one alone exits 1 |
 | `--for-stage` | stage `id` from the plan. This is what generates one CLI flag per stage input |
 | `--non-interactive` | skip the copier prompts; then `--name`, `--author-name`, `--author-email` are all required |
@@ -103,45 +104,58 @@ flags that drift from the plan. Always pass the stage.
 `ob create module` also prints, when `--benchmark` is a local file, a YAML
 snippet to paste under that stage's `modules:`. It does not edit the plan (§8).
 
-## 2. The generated CLI *is* the stage contract
+## 2. The CLI contract (api 0.8.0)
 
-For a stage declaring `inputs: [normalized_selected_h5]`, the generated `run.py`
-contains exactly this — nothing else about it is interesting:
+What `ob` passes to a module at api ≥ 0.8.0 (009, `backend/snakemake.py`):
+
+- each stage input as `--<input_id> <abs path>…`;
+- `--output <id>=<abs path>`, once per declared stage output. Write each file
+  to exactly that path. The module never builds a filename: no `path:`
+  template, no `{name}`, no `--output_dir` join;
+- `--output_dir` and `--name`, still, until api 0.10. Do not declare them and
+  do not use them; parse with `parse_known_args` so they are tolerated;
+- each plan parameter as `--<key> <value>`.
+
+**The 0.8.3 scaffold still generates the pre-0.8 parser**: strict
+`parse_args()`, required `--output_dir`/`--name`, no `--output`, and a stub
+writing `<output_dir>/<name>_result.txt` (verified). Under a 0.8.0 plan the
+Python one silently takes `--output embedding=…` as an abbreviation of
+`--output_dir` and writes into a directory called `embedding=…`; `run.sh`
+exits 1 on `Unknown option --output`. Keep the generated input flags, replace
+the rest with the canonical parser (from the `omnibenchmark-migrate` skill,
+`references/to-0.8.md`):
 
 ```python
-    # Required by OmniBenchmark
-    parser.add_argument('--output_dir', type=str, required=True, ...)
-    parser.add_argument('--name', type=str, required=True, ...)
-    # Stage-specific inputs
-    parser.add_argument('--normalized_selected_h5', nargs='+', dest='normalized_selected_h5',
-                        required=True, help='Input: normalized_selected_h5')
+parser.add_argument("--normalized_selected_h5", nargs="+", required=True)
+parser.add_argument("--output", action="append", default=[])
+args, _ = parser.parse_known_args()
+outputs = dict(o.split("=", 1) for o in args.output)   # split on the first '=' only
+pd.DataFrame(emb).to_csv(outputs["embedding"], sep="\t")
 ```
 
-Four things to know, and they bite in this order:
+```r
+parser$add_argument("--output", action = "append", default = list())
+args <- parser$parse_known_args()[[1]]          # [[1]]: known args; [[2]]: the rest
+kv <- regmatches(unlist(args$output), regexpr("=", unlist(args$output)), invert = TRUE)
+outputs <- setNames(sapply(kv, `[`, 2), sapply(kv, `[`, 1))
+```
 
-- `--output_dir` and `--name` are always passed by Omnibenchmark and must not
-  be declared as plan parameters. Per spec §3.5, **`--name` is the module id of
-  the current execution**. Write your files into `--output_dir` with the
-  filenames the stage's output `path:` template resolves to — so
-  `path: "{name}_embedding.tsv"` means `f"{args.name}_embedding.tsv"`, and a
-  `{dataset}_…` template means the *initial* stage's module id, which `--name`
-  does **not** give you outside the initial stage. (Under api ≤ 0.4 the backend
-  passes the dataset as `--name` as a documented workaround, which is why the
-  legacy exemplars write `{name}_…` against `{dataset}_…` templates. That
-  workaround is marked for removal.) If a plan's template and the filename your
-  module writes disagree, the run fails on a missing output — settle this with
-  the plan author before writing the writer.
-- **Every input flag is `nargs='+'`, so `args.x` is a list even for one file.**
-  A single-file input arrives as `['path']`. Index it (`args.x[0]`) or iterate;
-  passing the list to a reader is the most common first-run crash.
-- Input ids containing dots keep the dot in the flag and get underscores in the
-  destination: `data.raw` → `--data.raw`, `args.data_raw`.
-- The flag names come from the plan's `inputs:` ids. If the plan changes them,
-  re-run `ob create module` into a scratch directory and diff the parser rather
-  than editing flags by hand.
+Then, in the order they bite:
 
-R and shell scaffolds carry the same contract (`argparse` `ArgumentParser` with
-`nargs="+"`; bash arrays with uppercased variable names).
+- **Every generated input flag is `nargs='+'`, so `args.x` is a list even for
+  one file.** Index it (`args.x[0]`) or iterate; passing the list to a reader
+  is the most common first-run crash.
+- **No `try: parse_args() except: sys.exit(0)`.** The job exits 0 having
+  written nothing and the argparse error is lost. On failure exit non-zero;
+  ob's wrapper records it in `failure.json` in the node directory (014).
+- Input ids with dots keep the dot in the flag (`--data.raw` →
+  `args.data_raw`). From 0.8.0 the convention is identifier ids; a dot is
+  awkward in R and argparse.
+- A **gather** module receives `--from-files <lineage.json>` (one manifest:
+  `members[]`, each with its `lineage` and `files: {output_id: path}`) instead
+  of `--<id> p1 p2 …`, plus its own `--output` flags. See `omnibenchmark-plan`.
+- If the plan renames inputs or outputs, re-run `ob create module` into a
+  scratch directory and diff the input flags rather than editing by hand.
 
 ## 3. Close the gaps the scaffold leaves
 
@@ -150,18 +164,21 @@ verified against a freshly generated module:
 
 | gap | what to do |
 | --- | --- |
-| `env/` (singular, empty) — and the emitted `.gitignore` ignores `env/`, so even its `.gitkeep` is never committed | delete it; use `envs/<name>.yml` (§4) |
+| pre-0.8 parser and a `src/main.*` stub writing `<name>_result.txt` | §2; for a wrapper, delete `src/main.*` and write the work in the entrypoint |
 | no `LICENSE` file, though the help text claims a LICENSE check | add the full license text matching the SPDX id in `CITATION.cff` |
 | no `pixi.toml` | see §4 |
 | `.gitignore` has no `.pixi/`, so the first `pixi install` puts the whole environment in `git status` | append `.pixi/` (keep `pixi.lock` tracked) |
 | `entrypoints: {default: run.py}` | replace with named entrypoints, one per stage served (§7) |
+| no `envs/` | `envs/<name>.yml` (§4) |
 | `CITATION.cff` has `https://github.com/CHANGE_ME/<module>` in `url` and `repository-code`; a one-word `--author-name` yields `family-names: "Ben"`, `given-names: ""` | fix both by hand before the first push |
 | no CI workflow | §9 |
 
 **`ob validate module` passes on the untouched scaffold — plain and with
-`--strict`, exit 0 both times.** It is a metadata check, not evidence that the
-module is right. Treat a green validate as "nothing structural is missing", and
-see the `omnibenchmark-validate` skill for what it does and does not look at.
+`--strict`, exit 0 both times (ob 0.8.3)**, broken parser and missing LICENSE
+included. It checks `omnibenchmark.yaml` (every entrypoint's script exists: an
+error, with file and line) and CITATION.cff/LICENSE (warnings). It does not
+run the module or compare its flags with the plan. See the
+`omnibenchmark-validate` skill.
 
 ## 4. Environment: one line here, detail elsewhere
 
@@ -231,13 +248,15 @@ so `omnibenchmark.yaml` must have that key:
 
 ```yaml
 entrypoints:
-  default: pca.py   # keep this: alias for the primary entrypoint
   pca: pca.py
+  pca_prof: denet pca.py   # a launcher command, run verbatim
   knn: knn.py
 ```
 
-An entrypoint value may carry a prefix command (the exemplars use
-`pca-prof: prof.sh pca.py` for a profiled variant).
+The entrypoint goes under the plan module's `repository:`; on the module
+itself it is ignored. A script with a shebang runs directly; without one, ob
+picks the interpreter from the extension (`.py` → `python3`, `.R` → `Rscript`,
+`.sh` → `bash`). A value with a launcher runs as written (ob ≥ 0.8.1).
 
 **Check the file name against the standard library before using it.** Naming
 the script after its stage or step is the convention, but a Python script's
@@ -247,18 +266,12 @@ deep inside numpy or anndata with an error that never names your file. Prefix
 it instead — `scanpy` uses `feat-select.py` for exactly this step. Check with
 `python -c "import sys; print('<name>' in sys.stdlib_module_names)"`.
 
-**Always keep a `default:` alias pointing at the module's primary entrypoint.**
-Without it `ob validate module` warns `omnibenchmark.yaml 'entrypoints' is
-missing required 'default' key`, and `--strict` turns that warning into a
-failure — exit 1, measured on `scanpy`, `5-pca-irlba-r` and `metrics`. Adding
-the alias takes the same module to exit 0 (verified), which is what makes
-`--strict` usable in CI at all. It costs one duplicated line and buys a CI
-signal that would otherwise have to stay off.
-
-This is a workaround for a validator that assumes every module has one
-entrypoint, not a design statement: the alias duplicates whichever named
-entrypoint you consider primary. Revisit it if the upstream check learns about
-named entrypoints.
+**No `default:` alias is needed.** On ob 0.8.3 a module with named entrypoints
+only passes `ob validate module --strict` (exit 0, verified); the old
+"missing required 'default' key" warning is gone. An entrypoint whose script
+is missing is an error with its line (`omnibenchmark.yaml:3:8: error:
+Entrypoint 'knn' names the script 'knn.py', which is not in …`), exit 1 even
+without `--strict`. Drop a `default:` kept only for the old validator.
 
 ## 8. Register the module in the plan
 
@@ -266,11 +279,11 @@ Paste the snippet `ob create module` printed under the stage's `modules:`, then
 fix what it guessed:
 
 ```yaml
-  - id: pca-mytool
+  - id: pca_mytool
     name: PCA via mytool
     software_environment: scanpy      # inferred from sibling modules — check it
     repository:
-      url: /local/path/to/pca-mytool  # replace with the public URL
+      url: /local/path/to/pca_mytool  # replace with the public URL
       commit: ""                      # pin a commit before merging
       entrypoint: pca                 # add this: the snippet omits it
 ```
@@ -284,11 +297,11 @@ editing is the `omnibenchmark-plan` skill's territory.
 
 ```bash
 # 1. Directly — fastest loop, and it teaches the author the contract
-pixi run python pca.py --output_dir out --name smoke \
+pixi run python pca.py --output embedding=/tmp/smoke/embedding.tsv \
   --normalized_selected_h5 /path/to/input.h5 --n_components 10 --random_seed 42
 
 # 2. Under the plan, module-scoped dev run
-ob run ../split-stages-plan/benchmark_conda.yaml -m pca-mytool --dirty --cores 4
+ob run ../split-stages-plan/benchmark_conda.yaml -m pca_mytool --dirty --cores 4
 ```
 
 `-m/--module` prunes every stage after the target module's stage and keeps only
@@ -298,31 +311,33 @@ changes (development only); `--unpinned` does the same for branch refs on remote
 repos; `-d/--dry` generates the Snakefile without executing; `--out-dir` moves
 the default `out/`.
 
+A module that fails leaves `failure.json` in its node directory under
+`out/`; read it before the Snakemake log.
+
 Third: run the plan's own output validators against what you produced, before
 you push. See `references/ci-and-plan-validators.md`.
 
 ## Pitfalls
 
-- Treating a green `ob validate module` as correctness. It is metadata only.
+- Treating a green `ob validate module` as correctness. It never runs the module.
 - Forgetting `nargs='+'` and handing a one-element list to a file reader.
-- Keeping `entrypoints: default:` *and* adding named ones, then wondering which
-  the plan used — the plan uses the name in `repository.entrypoint`.
-- Writing an output filename that does not match the stage's `path:` template
-  (see §2) — the job fails on a missing output, not on anything your code did.
-- Copying a module's plan-facing metadata from the omni-scrna exemplars: those
-  repos are on `api_version: "0.4.0"` (§ exemplars below).
+- Keeping the scaffold's `--output_dir`/`--name` parser (§2), or building any
+  output filename yourself instead of writing to `outputs[id]`.
+- Hyphens in a module id (`pca-mytool`): rejected from api 0.8.0.
+- Copying the omni-scrna exemplars' CLI or plan metadata: they predate 0.8.0
+  (`references/exemplars.md`).
 
 ## References
 
 - `references/scaffold-reference.md` — exactly what `ob create module` emits,
-  the generated parser for all three languages, flag derivation, the plan
-  snippet, and the CITATION.cff placeholders.
+  the generated parser for all three languages (pre-0.8 contract), flag
+  derivation, the plan snippet, and the CITATION.cff placeholders.
 - `references/ci-and-plan-validators.md` — GitHub CI for a module and running a
   plan's `validators/` locally. Marks what is core `ob` and what is omni-scrna
   house style.
 - `references/exemplars.md` — three real modules read end to end: a minimal R
   module, a multi-entrypoint Python module, a multi-language one. Structure and
-  wrapper logic only; their plan metadata is legacy.
+  wrapper logic only; their CLI and plan metadata are pre-0.8.
 - `omnibenchmark-cli` skill for exact flags; `omnibenchmark-packaging` for pixi;
   `omnibenchmark-validate` for what validation checks; `omnibenchmark-plan` for
   the plan side; `omnibenchmark-wrapping` for adapting an upstream tool.

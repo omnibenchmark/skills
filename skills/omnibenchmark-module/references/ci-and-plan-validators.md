@@ -1,11 +1,11 @@
 # CI for a module, and running a plan's validators locally
 
-**What is core `ob`:** `ob validate module`, `ob validate plan`, `ob run`.
-Everything else on this page — the `validate-module` GitHub Action, the
-`validators/` directory convention, the boilerplate sync — is **omni-scrna
-house style**: conventions of the `omni-scrna` organisation, useful as a
-worked pattern, not part of the tool. Where a convention is on its way into the
-core, this page says so.
+**What is core `ob`:** `ob validate module`, `ob validate plan`, `ob validate outputs`, `ob run`.
+Output validators declared in the plan and `ob validate outputs` are core
+from api 0.8.0. Everything else on this page — the `validate-module` GitHub
+Action, the `validators/` directory convention, the boilerplate sync — is
+**omni-scrna house style**: conventions of the `omni-scrna` organisation,
+useful as a worked pattern, not part of the tool.
 
 ## GitHub CI for a module (house style)
 
@@ -49,9 +49,10 @@ Inputs:
 
 Two things to tell the author:
 
-- `strict: "true"` will fail any module whose `entrypoints:` has no `default:`
-  key — which is every module that replaced `default` with named entrypoints.
-  Keep `default:` as an alias, or leave CI non-strict.
+- The action installs omnibenchmark from `main` (unlocked), so it runs the
+  0.8.3 validator: named entrypoints without a `default:` key pass
+  `strict: "true"` (verified locally on 0.8.3). A missing entrypoint script
+  fails even non-strict.
 - `@main` means upstream fixes arrive automatically, and so would a breaking
   change. Pin a tag if the module needs stability.
 
@@ -62,59 +63,62 @@ existing one. Hand-writing the six lines above is equally fine.
 ### What this CI does and does not prove
 
 It runs metadata validation only: CITATION.cff, LICENSE consistency,
-`omnibenchmark.yaml` shape. It does not execute your entrypoint, does not look
+`omnibenchmark.yaml` (entrypoints present, their scripts in the repository). It does not execute your entrypoint, does not look
 at outputs, and passes on an empty scaffold. Output correctness is the
 validators' job, below.
 
-## The plan's output validators (house style, prototype of a core feature)
+## Output validators
 
-A plan repository may carry validators for its stages' outputs, routed by path:
+### Core, api ≥ 0.8.0 (004 §3.14)
 
+A plan declares validators on a stage output; they apply to that output for
+every module of the stage:
+
+```yaml
+validators:
+  env: validation             # a software_environments id
+stages:
+  - id: PCA
+    outputs:
+      - id: pcas_tsv
+        path: pcas.tsv
+        validators:
+          - script: checks/pcas.R   # relative to the plan
 ```
-validators/<STAGE>/<OUTPUT_FILE>/validate.{R,py}
-validators/all.sh
-```
 
-Convention (from the reference plan `omni-scrna/split-stages-plan` and the
-boilerplate's copy of it):
-
-- each validator receives **one output file path per invocation** (in practice
-  several, via `xargs`, and loops over `commandArgs()` / `sys.argv[1:]`);
-- as few dependencies as possible — they run in a small `validation`
-  environment, not the module's;
-- they print `OK\t<path>` or `FAIL\t<path>\t<reason>` **and exit 0 either way**.
-  Grep the output; do not rely on the exit status.
-
-A real one, checking a PCA output table, asserts: the first column is named
-`PC1`, the file is non-empty, there are at least 10 columns, and the first data
-row has no NAs. A data-stage validator asserts that no `obs` column in an
-`.h5ad` is categorical-encoded, because the downstream R modules read those
-columns with `rhdf5::h5read`, which mangles the categorical group encoding.
-That is the flavour to aim for: each check exists because something broke once.
-
-### Run them against your own outputs before pushing
+Each script gets the produced file's path as its only argument and **exits 0 to
+pass, anything else to fail** (126/127 = could not run, recorded as `error`).
+`.py` runs with `python3`, `.R` with `Rscript`, anything else with `bash`.
 
 ```bash
-# from the plan checkout, after `ob run … -m <your-module>` wrote into out/
-find ../out -name "*pcas.tsv" | xargs Rscript validators/five-pca/pcas.tsv/validate.R
-sh validators/all.sh                 # runs every validator over ../out
+ob run plan.yaml -m <your_module> --dirty --cores 4
+ob validate outputs plan.yaml          # exits 1 if any verdict is not a pass
 ```
 
-`all.sh` hardcodes `../out` relative to the plan root — if you ran with
-`--out-dir`, invoke the individual validators instead.
+Verdicts go under `out/.validation/` and show in the status report. `ob run`
+never runs them.
 
-Two gotchas worth reading the directory for rather than guessing:
+### House style: `validators/<STAGE>/<OUTPUT_FILE>/validate.{R,py}`
 
-- the directory names are mid-rename in the reference plan (`five-pca`, `NORM`,
-  `one-data` coexist), so `ls validators/` before constructing a path;
-- the output subdirectory is named for the *file*, not the plan's output id
-  (`pcas.tsv`, `rawdata.h5ad`), and your module's file may be named differently
-  while satisfying the same contract — check which validator applies.
+The reference plan `omni-scrna/split-stages-plan` (api 0.4.0) predates the core
+feature and keeps validators routed by directory, run by `validators/all.sh`
+over `../out`. They print `OK\t<path>` or `FAIL\t<path>\t<reason>` and **exit
+0 either way** — so declared as core validators they would always pass. Grep
+their output, or make them exit non-zero before declaring them.
 
-Design doc `002-module-artifact-validation.md` (Draft) in
-`omnibenchmark/omnibenchmark` proposes folding this into the core as a
-`validation.yaml` with a mini-DSL. Until that lands, validators are a plan-side
-convention that `ob` neither knows about nor runs.
+```bash
+find ../out -name "*pcas.tsv" | xargs Rscript validators/five-pca/pcas.tsv/validate.R
+```
+
+The directory names are mid-rename there (`five-pca`, `NORM`, `one-data`
+coexist), and subdirectories are named for the *file*, not the output id:
+`ls validators/` before constructing a path.
+
+What a good check asserts, from the PCA one: first column named `PC1`,
+non-empty, at least 10 columns, no NAs in the first data row. The data-stage
+one rejects categorical-encoded `obs` columns in an `.h5ad` because the
+downstream R modules read them with `rhdf5::h5read`, which mangles that
+encoding. Each check exists because something broke once.
 
 ## Ordering: local first, CI second
 
@@ -122,7 +126,7 @@ convention that `ob` neither knows about nor runs.
 2. Run the entrypoint directly on one small input; look at the output file.
 3. The contract assertions (SKILL.md §6) fire during that run.
 4. `ob run <plan> -m <module-id> --dirty --cores 4` — the module under the plan.
-5. The plan's validators over `out/`.
+5. The plan's validators over `out/` (`ob validate outputs`, or the house scripts).
 6. `ob validate module` — cheap, last, and only tells you the metadata is sane.
 7. Push; CI repeats step 6 on a clean checkout.
 
@@ -150,7 +154,10 @@ benchmarks:                      # whose schema/ dir to vendor
 
 `pixi run -e dev sync` fetches both and writes `src/common/` plus
 `src/common/.origin.json` (the resolved commits). Outside this organisation,
-skip all of it: write the parser by hand, as the generated scaffold does.
+skip all of it: the generated input flags plus the canonical parser (SKILL.md §2).
+The boilerplate's `cli.py`/`cli.R` on `main` still speak `--output_dir`/`--name`;
+its `--output` port is on the unmerged `api-0.8.0` branch (as of 2026-12-14), so
+`ref: main` vendors the pre-0.8 contract.
 
 Two known drifts, so you do not trust the wrong source: the boilerplate's
 `AGENTS.md` documents the first key as `boilerplate:` while its own

@@ -1,6 +1,6 @@
 ---
 name: omnibenchmark-cli
-description: "Ground truth for the `ob` (Omnibenchmark) command-line interface: how to discover the installed version's commands and flags instead of guessing them. Load this before running any `ob` command — `ob create benchmark`, `ob create module`, `ob validate plan`, `ob validate module`, `ob run`, `ob storage`, `ob software` — and whenever a command fails with an unknown-option or unknown-command error. Omnibenchmark is alpha software whose CLI changes between releases."
+description: "Ground truth for the `ob` (Omnibenchmark) command-line interface: how to discover the installed version's commands and flags instead of guessing them. Load this before running any `ob` command — `ob create benchmark`, `ob create module`, `ob validate plan|module|outputs`, `ob run`, `ob describe`, `ob collect`, `ob remote`, `ob config`, `ob schema` — and whenever a command fails with an unknown-option or unknown-command error. Omnibenchmark is alpha software whose CLI changes between releases."
 ---
 
 # The `ob` CLI
@@ -62,4 +62,4 @@ syntax. When the two disagree, the binary wins.
 
 ## References
 
-- `references/cli.md` — generated command reference, version-stamped
+- `references/cli.md` — generated command reference, version-stamped (currently ob 0.8.3)

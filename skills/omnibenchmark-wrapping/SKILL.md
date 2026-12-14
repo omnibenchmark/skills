@@ -18,11 +18,11 @@ rather than writing more.
 
 > The `omni-scrna` repos cited throughout are public and are excellent worked
 > examples of **module structure and wrapper logic**. Their plan-facing metadata
-> is legacy — the plan declares `api_version: "0.4.0"` and predates `provides`,
-> `requires` and `gather` — so do not copy their plan contract. For the plan
+> is legacy — the plan declares `api_version: "0.4.0"` — and so is their CLI:
+> they build filenames from `--output_dir`/`--name`. Copy neither. For the plan
 > grammar the authority is design doc `004-yaml-specification.md` in
-> `omnibenchmark/omnibenchmark`, and new plans are written at
-> `api_version: "0.7.0"`.
+> `omnibenchmark/omnibenchmark`; new plans are written at `api_version: "0.8.0"`
+> or later, and modules follow the 0.8.0 CLI contract (§5).
 
 ## Order of operations
 
@@ -44,8 +44,9 @@ You cannot write the adapter until you know exactly what arrives and what must
 leave. Four places to look, in this order:
 
 - **The plan's stage block.** `stages[].inputs` (the input ids, which become
-  `--<input_id>` flags), `stages[].outputs[].{id,path}` (the files you must
-  write, with `{dataset}`-style wildcards in the path), and — on an existing
+  `--<input_id>` flags), `stages[].outputs[].id` (each arrives as
+  `--output <id>=<path>`; the `path:` is the plan's business, not yours), any
+  output `validators:`, and — on an existing
   sibling module in the same stage — `parameters`, `software_environment`, and
   `repository.{url,commit,entrypoint}`.
 - **Sibling modules in the same stage.** The fastest way to learn the real
@@ -68,13 +69,13 @@ Write down, in one short block, what you concluded before you continue:
 ```
 stage:    PCA
 inputs:   --normalized_selected_h5   (TENx-layout HDF5, genes x cells, CSC)
-outputs:  {name}_embedding.tsv   cells x k, first column PC1, >= 10 columns
-          {name}_loadings.tsv    genes x k
-always:   --output_dir, --name
+outputs:  --output embedding=PATH   cells x k, first column PC1, >= 10 columns
+          --output loadings=PATH    genes x k
+ignore:   --output_dir, --name      (still passed until api 0.10)
 ```
 
-`--output_dir` and `--name` are passed by Omnibenchmark on every invocation.
-Outputs go inside `--output_dir`, named exactly as the stage's `path` declares.
+Each output is written to exactly the path ob passes. The module never builds
+a filename, so there is no naming convention to agree with the plan author.
 
 ## 2. Find the one upstream function that is the method
 
@@ -146,11 +147,11 @@ Let the tool write the boilerplate. With a plan and a stage, `ob` generates one
 argparse flag per stage input for you:
 
 ```bash
-ob create module my-tool-pca \
+ob create module my_tool_pca \
   --benchmark ../split-stages-plan/benchmark_conda.yaml \
   --for-stage PCA \
   --entrypoint run.R \
-  --name "my-tool PCA" \
+  --name my_tool_pca \
   --author-name "Your Name" --author-email "you@example.com" \
   --description "PCA stage arm backed by <upstream>" \
   --license MIT
@@ -159,17 +160,19 @@ ob create module my-tool-pca \
 | flag | why it matters |
 | --- | --- |
 | `--benchmark` | path or URL to the plan; required by `--for-stage` |
+| `--name` | becomes the module `id` in the printed plan snippet; must be an identifier (`[A-Za-z_][A-Za-z0-9_]*`) from api 0.8.0 |
 | `--for-stage` | generates `--<input_id>` argparse flags from the stage's `inputs` — the reason to pass a plan at all |
 | `--entrypoint` | `run.R` \| `run.py` \| `run.sh`; picks the language pair it emits |
 | `--license` | `MIT` \| `Apache-2.0` \| `GPL-3.0-or-later` \| `BSD-3-Clause` \| `CC0-1.0` |
 | `--no-input` / `--non-interactive` | skip the prompts in a scripted run |
 
 It emits `CITATION.cff`, `omnibenchmark.yaml`, `README.md`, `.gitignore`, the
-entrypoint pair (`run.py` + `src/main.py`), `docs/`, `env/`, and runs `git init`.
-Editing that scaffold in place beats replacing it. What still needs fixing by
-hand — the `CHANGE_ME` URLs in `CITATION.cff`, the empty `env/` that should be
-`envs/<name>.yml`, the missing `pixi.toml` and CI — belongs to the
-`omnibenchmark-module` skill; this skill picks up at the entrypoint's body.
+entrypoint pair (`run.py` + `src/main.py`), `docs/`, and runs `git init`.
+**ob 0.8.3 still generates the pre-0.8 parser** (required `--output_dir`/`--name`,
+no `--output`, strict `parse_args()`): keep the input flags, replace the rest
+with the canonical parser in `omnibenchmark-module` §2. That skill also covers
+the `CHANGE_ME` URLs, `envs/<name>.yml`, `pixi.toml` and CI; this skill picks up
+at the entrypoint's body.
 
 Note that `ob validate module` passes on a bare scaffold. It is a structural
 check, not evidence the module works.
@@ -181,14 +184,16 @@ dependency injection — a biologist reading the diff should see what it does
 without tracing indirection.
 
 ```
-parse args   -> the generated flags, plus your method's parameters
+parse args   -> input flags, --output id=path, your method's parameters
 read input   -> stage input file to the object the tool wants
 call         -> the one upstream function
-write        -> the declared output files, named exactly as the stage says
+write        -> each declared output to outputs[id], nothing else
 ```
 
 `rcppml/pca.R` is the whole shape in 35 lines of code, because its readers and
-writers live in a shared `src/rcppml.R` used by both of its entrypoints:
+writers live in a shared `src/rcppml.R` used by both of its entrypoints (its
+`write_factors(…, args)` derives filenames from `args`: pre-0.8; pass
+`outputs[["embedding"]]` and `outputs[["loadings"]]` instead):
 
 ```r
 run_pca <- function(X, args) {
@@ -318,7 +323,7 @@ pixi run export-env     # regenerate envs/<name>.yml
 
 ```yaml
 # in the plan's stage block, alongside the sibling modules
-- id: pc-my-tool
+- id: pc_my_tool
   name: "my-tool PCA"
   software_environment: "my-tool"
   repository:
@@ -361,11 +366,13 @@ Run it once, by hand, against a real input before you call it done:
 pixi run Rscript pca.R \
   --normalized_selected_h5 <sample>.h5 \
   --n_components 50 --random_seed 42 \
-  --output_dir /tmp/myrun --name datasets
+  --output embedding=/tmp/myrun/embedding.tsv \
+  --output loadings=/tmp/myrun/loadings.tsv
 ```
 
-If the declared output files appear and the stage's validator passes on them,
-the wrapper is done.
+If the declared output files appear at exactly those paths and the stage's
+validators pass on them (`ob validate outputs` after an `ob run -m`), the
+wrapper is done.
 
 ## References
 

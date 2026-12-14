@@ -23,9 +23,8 @@ step 5 will show them.
 `--output_dir` and `--name` are still passed until api 0.10. Modules must
 tolerate them, and should not use them.
 
-The gather rows need an `ob` with the 0.8.0 gather work (omnibenchmark PR
-#416). On an older `ob`, `metric_collectors:` still loads on a 0.8.0 plan;
-check the installed version with the CLI skill.
+The gather rows need ob >= 0.8.0. On an older `ob`, `metric_collectors:`
+still loads on a 0.8.0 plan; check the installed version with the CLI skill.
 
 ## Conventions (beyond what ob enforces)
 
@@ -75,15 +74,14 @@ outputs <- setNames(sapply(kv, `[`, 2), sapply(kv, `[`, 1))
 3. Output paths: constant file names; drop `{dataset}`/`{name}`.
 4. Repin every module to its migrated commit.
 5. A named entrypoint goes **under `repository:`**. Placed on the module
-   itself, `entrypoint:` passes `ob validate plan` and is ignored at run time
-   (`Entrypoint 'default' not found`).
+   itself, `entrypoint:` fails `ob validate plan` (`Unknown key 'entrypoint';
+   it is ignored.`) and `ob run` only warns, then runs `default`.
 6. Replace `metric_collectors:` with gather stages (below).
 
-Template variables are substituted in output paths only. A parameter value
-`"{module.id}"` reaches the module as that literal text. A module that needs
-its own id (one data module per source, same code) gets it as an ordinary
-single-valued parameter, duplicated next to the id. Do not read it from
-`--name`.
+A module that needs its own id (one data module per source, same code) gets
+it as a parameter: `source: "{module.id}"` expands to the module's id before
+hashing (ob >= 0.8.0, #426; other template variables are not substituted in
+parameter values). Do not read it from `--name`.
 
 ## Collectors become gathers
 

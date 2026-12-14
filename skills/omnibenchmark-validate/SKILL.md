@@ -1,116 +1,142 @@
 ---
 name: omnibenchmark-validate
-description: "What `ob validate plan` and `ob validate module` actually check — and, more usefully, what they do not. Use when a validation command passes or fails and you need to know what that means, when reading a Pydantic or model-layer error from a benchmark plan (duplicate ids, unknown input, undeclared software environment, `provides`/`gather` requiring api_version 0.7.0), when deciding whether `--strict` is safe to turn on in CI, or when someone offers a green `ob validate` as evidence that a module or plan is correct. Also use to order local checks before pushing to CI."
+description: "What `ob validate plan`, `ob validate module` and `ob validate outputs` actually check — and, more usefully, what they do not. Use when a validation command passes or fails and you need to know what that means, when reading a finding from a benchmark plan or a module's omnibenchmark.yaml (unknown key, invalid id, unknown input, undeclared software environment, `requires-api-version`, removed `metric_collectors`), when wiring `--format gcc|json`, `--ignore`/`--select` or `--strict` into an editor or CI, or when someone offers a green `ob validate` as evidence that a module or plan is correct. Also use to order local checks before pushing to CI."
 ---
 
 # `ob validate` — a structure gate, not a correctness gate
 
-Both subcommands answer one question: *is this file shaped like a plan / is
+`plan` and `module` answer one question: *is this file shaped like a plan / is
 this directory shaped like a module?* Neither runs your code, and neither looks
 at a single output file. Say that out loud whenever a green validate is offered
-as evidence of anything else.
+as evidence of anything else. `outputs` is the exception: it runs the plan's
+output validators over files already produced.
 
 ```bash
-ob validate plan benchmark.yaml
-ob validate module [PATH] [--strict]      # PATH defaults to .
+ob validate plan benchmark.yaml [--format text|gcc|json] [--strict] \
+    [--ignore CODE,...] [--select CODE,...] [--stdin-filename PATH]
+ob validate module [PATH] [--format text|gcc|json] [--strict] [--stdin-filename PATH]
+ob validate outputs benchmark.yaml [--out-dir out]
 ```
+
+Verified on ob 0.8.3.
+
+## Findings, codes and formats
+
+Both `plan` and `module` report **every** finding, not just the first, each
+with a severity, a code, a YAML path and a line and column. `--format gcc`
+prints one `file:line:col: severity: message` line per finding, the form
+editors and CI annotators parse; `--format json` prints
+`{"version": 1, "diagnostics": [{severity, code, message, path, file, range, suggestion, fix}]}`.
+Text is the default. Exit 1 on any error; with `--strict`, on any warning too.
+
+`ob validate plan` also filters by code: `--ignore unknown-key,invalid-id`
+drops those findings, `--select unknown-key` keeps only those; a dropped
+finding counts for neither the exit code nor `--strict`. An unknown code is a
+usage error that lists the known ones (also in `ob validate plan --help`).
+`--ignore missing-file` skips the file-system checks. `--stdin-filename PATH`
+reads the file from stdin and reports it as `PATH`, for an unsaved editor
+buffer.
 
 ## `ob validate plan`
 
-Loads the YAML into the Pydantic `Benchmark` model and then validates the
-execution context against the directory the plan file lives in. Exit 0 with
-`✅ Benchmark YAML plan validation passed.`, or exit 1 with one error block.
+Loads the YAML into the `Benchmark` model and checks it against the directory
+the plan lives in. It reports:
 
-It checks, in order:
+1. **YAML syntax** (`yaml-syntax`) and **structure** (`missing-field`,
+   `invalid-type`, `invalid-value`).
+2. **Unknown keys** (`unknown-key`): a typo such as `inptus:` is an **error**
+   here, with a "perhaps you meant" hint. Keys starting `x-` are exempt.
+   `ob run` only warns about the same key and carries on, so a typo that
+   silently drops a stage's inputs is caught by validate, not by run.
+3. **Model consistency**: `duplicate-id`; `invalid-id` (stage or module id
+   outside `[A-Za-z_][A-Za-z0-9_]*`, an error from api 0.8.0, a warning below);
+   `invalid-path` (empty or absolute output path); `unknown-input` (no upstream
+   stage produces it); `unknown-environment`; `unsatisfiable-exclude`; and the
+   lineage and gather checks (`reserved-label`, `duplicate-label`,
+   `unknown-label`, `unknown-stage`, `unknown-output`, `unknown-capture`).
+4. **api_version gates**: `requires-api-version` for a feature newer than the
+   plan declares (`provides`/`gather` below 0.7.0; `validators`, `foreach`,
+   `over`, `inputs:` on a gather below 0.8.0; list `group_by` below 0.9.0);
+   `removed` for `metric_collectors` at 0.8.0 and later.
+5. **Files** (`missing-file`): for every non-`host` backend the environment
+   file must exist relative to the plan's directory, and every declared
+   validator script must exist.
 
-1. **YAML syntax**, then **Pydantic structure** — required fields, types,
-   enum values. Missing fields are reported as
-   `Missing required field: '<path>'`, other problems as `Field '<path>': <msg>`.
-2. **Model consistency** — duplicate stage / module / output ids; an output
-   `path` that is empty or absolute; an `inputs:` id no upstream stage
-   produces; a module whose `exclude` rules make it unreachable; a
-   `software_environment` id that is not declared in the header.
-3. **api_version gates** — `Stage.provides`, `Stage.gather` and
-   `Module.provides` each raise below 0.7.0, naming the offending stage or
-   module; a `provides` label may not be one of the reserved runtime labels
-   `name` / `dataset`.
-4. **Execution context** — below api 0.7.0, fan-in (diamond) input joins are
-   rejected up front; then, for every non-`host` backend, the environment file
-   named in `software_environments` must actually exist relative to the plan's
-   directory.
+Warnings, which fail only under `--strict`: `deprecated` forms (`{dataset}` in
+an output path, an unquoted version-like scalar, `entries:` inside `inputs`,
+the old `values:` parameter format), `inconsistent-parameters`, `large-range`,
+and `unknown-module` in an `exclude`.
 
 It does **not**:
 
-- fetch or inspect any module repository (a bogus `url:`, an unreachable
-  `commit:`, an `entrypoint:` that exists in no module — all pass);
-- verify that a module's `omnibenchmark.yaml` declares the entrypoint the plan
-  binds;
-- resolve or solve the conda environments it just confirmed the paths of;
+- fetch or inspect any module repository (`url: https://github.com/CHANGEME/…`
+  passes; so does an `entrypoint:` that exists in no module);
+- resolve or solve the conda environments whose paths it confirmed;
 - execute, dry-run, or generate a Snakefile (that is `ob run --dry`);
 - look at outputs.
 
-**The silent one:** a plan with no `api_version:` key parses as `0.4.0`, the
-legacy contract — and validates cleanly. `ob create benchmark` emits exactly
-such a plan. Absence of an error here is not evidence of a current plan; grep
-for the key.
-
-Deprecation warnings are reformatted and printed but never fail: an unquoted
-version-like scalar (`Field 'x' should be quoted in YAML`), the old `entries:`
-form inside `inputs`, and the old `values:` parameter format. They carry a line
-number when one is available. Treat them as migration work, not noise.
+**The silent one:** a plan with no `api_version:` key still parses as `0.4.0`,
+the legacy contract, and validates with no finding at all. `ob create
+benchmark` now writes `api_version: "0.9.0"`, but hand-written and old plans
+may lack the key; grep for it.
 
 ## `ob validate module`
 
-Reads exactly three files from the module directory — `CITATION.cff`,
-`LICENSE`, `omnibenchmark.yaml` — plus a presence check for a few alternative
-names. Everything else in the repository is invisible to it.
+Two sources of findings:
 
-| checked | how it is reported |
-| --- | --- |
-| `omnibenchmark.yaml` missing | **error**, always, even in default mode |
-| `CITATION.cff` missing, empty, unparseable, not a mapping | error |
-| `CITATION.cff` missing `cff-version` / `message` / `title` / `authors`, or an unsupported `cff-version` | error |
-| `LICENSE` file absent **and** no `license:` in CITATION.cff | warning |
-| `LICENSE` present but empty | error; present with no licence-like wording | warning |
-| `license:` in CITATION.cff disagrees with the detected LICENSE text | warning |
-| `entrypoints:` missing, not a mapping, or **missing the `default` key** | warning |
-| `version:` in omnibenchmark.yaml not a string | warning |
+- **`omnibenchmark.yaml`**, located to line and column. Every problem here is
+  an **error**, because `ob run` would stop on it: the file missing, empty or
+  not a mapping; no `entrypoints:` (a misspelled `entrypoint:` gets a "perhaps
+  you meant" hint); `entrypoints` empty or not a mapping; an entrypoint that is
+  not a non-empty string; and **an entrypoint whose script is not in the
+  repository** (`missing-file`). A launcher is allowed: `launch: denet run.sh`
+  checks for `run.sh`. A misspelled key next to a real `entrypoints:` is a
+  warning; any other top-level key is left alone.
+- **`CITATION.cff` and `LICENSE`**, reported per file without a line. All are
+  **warnings**: CITATION.cff missing, unparseable, or missing `cff-version`,
+  `message`, `title` or `authors`; no licence file *and* no `license:` in
+  CITATION.cff; a licence that disagrees with CITATION.cff.
 
-Default mode prints warnings and exits 0. `--strict` turns every warning into a
-failure, exit 1. `✅ Module validation passed` appears only when there were
-neither errors nor warnings.
+`--strict` fails on any warning. `✅ Module validation passed` appears only
+when there are no findings at all.
 
-Three consequences that matter in practice:
+In practice:
 
-- **A fresh `ob create module` scaffold passes, plain and `--strict`, exit 0 —
-  with no LICENSE file.** The LICENSE warning is suppressed because the
-  generated `CITATION.cff` carries `license: MIT`. Validation being green on a
-  scaffold is the clearest possible statement of what it measures.
-- **Any module with named entrypoints and no `default:` fails `--strict`** with
-  `omnibenchmark.yaml 'entrypoints' is missing required 'default' key` (exit 1;
-  measured on `scanpy`, `5-pca-irlba-r` and `metrics`). The house answer is to
-  keep a `default:` alias pointing at the primary entrypoint — adding one takes
-  the same module to exit 0 (verified), which is the only thing that makes
-  `--strict` viable in CI today. Treat a module without the alias as a defect to
-  fix, not a reason to run CI non-strict.
-- The validator never checks that an entrypoint's script exists, is
-  executable, or accepts the stage's flags.
+- **A fresh `ob create module` scaffold passes, plain and `--strict`**, with no
+  LICENSE file, because its CITATION.cff carries `license: MIT`.
+- **Named entrypoints without a `default:` key pass `--strict`.** The old
+  missing-`default` warning is gone; no `default:` alias is needed for CI. A
+  plan module that names no `entrypoint:` still runs `default`.
+- The script must exist, but nothing checks that it is executable or accepts
+  the stage's flags.
+
+## `ob validate outputs`
+
+Runs the output validators the plan declares (`outputs[].validators`, api 0.8.0
+and later, spec 004 §3.14) against every produced file under `--out-dir`,
+through a generated Snakefile in `out/.validation/`. A validator script gets
+the file path as its only argument and exits 0 to pass; 126 and 127 are
+recorded as `error`. Exit 1 if any verdict is not a pass, or if the plan
+declares no validators. Verdicts show in the status report.
 
 ## Local, then CI
 
-Run the cheap-and-informative checks before the cheap-and-uninformative one:
+Run the cheap-and-informative checks before the cheap-and-uninformative ones:
 
-1. the entrypoint on one small input — does it produce the declared file?
+1. the entrypoint on one small input: does it write each `--output id=PATH`?
 2. the contract assertions in the module (`omnibenchmark-module` §6);
-3. `ob run <plan> -m <module-id> --dirty` — the module under the real plan;
-4. the plan's output validators over `out/`;
-5. `ob validate plan` and `ob validate module` — seconds, and the only two
-   steps CI will repeat;
+3. `ob run <plan> -m <module-id> --dirty`: the module under the real plan;
+4. `ob validate outputs <plan>` over `out/`;
+5. `ob validate plan --strict` and `ob validate module --strict`: seconds,
+   and the only steps CI repeats;
 6. push. CI (the `validate-module` action, omni-scrna house style) re-runs
    step 5 on a clean checkout, nothing more.
 
-A plan repository's own CI mirrors this: a `validate-plan` job on push and
-pull request, wrapping `ob validate plan`.
+`--strict` is safe in CI for both: a module then fails only on missing or
+inconsistent citation and licence metadata, a plan only on deprecated forms
+worth migrating anyway. Add `--format gcc` so CI can point at the line. A plan
+repository's own CI runs `ob validate plan` the same way on push and pull
+request.
 
 ## Reporting a validation result
 
@@ -120,8 +146,8 @@ honest sentence. "The module is valid" is not.
 
 ## References
 
-- `references/checks-in-detail.md` — the check inventory with the internal
-  issue types and severities, the exact strings the model layer emits, the
-  quirks of licence-file detection, and how to read a Pydantic error path.
+- `references/checks-in-detail.md`: the code list, call paths, exact messages,
+  licence-detection quirks.
 - `omnibenchmark-cli` for flags; `omnibenchmark-module` for the module side;
-  `omnibenchmark-plan` for fixing plan errors.
+  `omnibenchmark-plan` for fixing plan errors; `omnibenchmark-migrate` for
+  `requires-api-version`, `removed` and `deprecated` findings.

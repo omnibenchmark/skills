@@ -1,6 +1,6 @@
 # What `ob create module` actually emits
 
-Everything here was produced by running the command against a real plan and
+Everything here was produced by running ob 0.8.3 against a 0.8.0 plan and
 reading `omnibenchmark/cli/create.py` and `omnibenchmark/templates/module/` in
 `omnibenchmark/omnibenchmark`. Re-verify with `ob create module --help` if the
 installed version differs from the one the `omnibenchmark-cli` reference is
@@ -38,16 +38,12 @@ README.md
 run.py              # or run.R / run.sh
 src/main.py         # or src/main.R / src/main.sh
 docs/.gitkeep
-env/.gitkeep        # never committed — see below
 .git/               # git init + an initial commit, done by the CLI
 ```
 
-`git ls-files` in a fresh scaffold returns `.gitignore`, `CITATION.cff`,
-`README.md`, `docs/.gitkeep`, `omnibenchmark.yaml`, `run.py`, `src/main.py`.
-`env/` is absent: the emitted `.gitignore` lists `env/` under "Virtual
-environments", so the directory the template just created is ignored by the
-repository the template just initialised (`git status --ignored` shows `!! env/`).
-Production modules use `envs/<name>.yml`, which the ignore rule does not match.
+No `env/` any more (0.8.3), and no `envs/`, `pixi.toml` or LICENSE. The
+`.gitignore` still lists `env/`; production modules use `envs/<name>.yml`,
+which that rule does not match.
 
 `omnibenchmark.yaml` is three lines:
 
@@ -58,11 +54,14 @@ entrypoints:
   default: run.py
 ```
 
-## The generated CLI
+## The generated CLI — still the pre-0.8 contract
 
 With `--benchmark PLAN --for-stage PCA` on a stage declaring
 `inputs: [normalized_selected_h5]`, the *only* difference from a bare scaffold
-is that a placeholder comment is replaced by one flag per input:
+is that a placeholder comment is replaced by one flag per input. The stage's
+outputs are ignored: ob 0.8.3 generates no `--output` flag, even for a 0.8.0
+plan (verified). Replace everything but the input flags with the canonical
+parser (`SKILL.md` §2):
 
 ```python
 def parse_args():
@@ -112,10 +111,14 @@ parser$add_argument("--normalized_selected_h5", dest="normalized_selected_h5",
 ```
 
 `run.sh` hand-rolls a `while [[ $# -gt 0 ]]` loop, collecting each input flag's
-values into an uppercase array until the next `--flag`.
+values into an uppercase array until the next `--flag`, and exits 1 on any
+other flag — including `--output` and any parameter without its own arm. Add a
+`--output) OUT+=("$2"); shift 2 ;;` arm and turn the catch-all into
+`shift`.
 
 All three source a `src/main.{py,R,sh}` holding a `process_data` stub that
-writes `<output_dir>/<name>_result.txt`. That stub is scaffolding, not a
+writes `<output_dir>/<name>_result.txt` — the pre-0.8 filename convention, which
+a 0.8.0 run never asks for. That stub is scaffolding, not a
 starting point to extend — for a wrapper module it is usually shorter to write
 the real work in the entrypoint and delete `src/main.*`, keeping `src/` for
 code that is genuinely shared between entrypoints.
@@ -163,13 +166,18 @@ Defaulting to 'scanpy' - please update if needed
 
 Add the following under the 'modules:' section of the 'PCA' stage:
 
-  - id: demo-pca
+  - id: demo_pca
     name: Demo Pca
     software_environment: scanpy
     repository:
-      url: /abs/path/to/demo-pca
+      url: /abs/path/to/demo_pca
       commit: ""
 ```
+
+The `id` is the `--name` you scaffolded with, unchecked: `--name demo-pca`
+prints `id: demo-pca`, which `ob validate plan` rejects at api ≥ 0.8.0 (`Module
+id 'demo-pca' may only contain letters, digits and underscores.`). Use an
+identifier from the start.
 
 Note what it does *not* emit: `repository.entrypoint`. Add it, matching a key in
 your `omnibenchmark.yaml`, or the plan will not know which script to run. Also

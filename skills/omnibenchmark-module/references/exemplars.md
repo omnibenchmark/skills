@@ -11,12 +11,11 @@ and serve the `omni-scrna/split-stages-plan` benchmark.
 > (Author identifiers in the quoted `pixi.toml` blocks below are replaced with
 > placeholders.)
 >
-> One legacy dependency runs through all three: they build output filenames as
-> `<name>_<suffix>` while their plan declares `{dataset}_<suffix>` paths. That
-> only lines up because under api ≤ 0.4 the backend passes the dataset as
-> `--name`, a workaround the source marks for removal. At 0.7.0 `--name` is the
-> module id (spec §3.5); check the stage's `path:` template before copying a
-> writer.
+> Their CLI is pre-0.8 too: they build output filenames as
+> `<output_dir>/<name>_<suffix>`, which only works because under api ≤ 0.4 the
+> backend passes the dataset as `--name`. From api 0.8.0 a module writes to the
+> paths ob passes as `--output <id>=<path>` and builds no filename at all
+> (`SKILL.md` §2). Do not copy their parsers or writers.
 
 ## `5-pca-irlba-r` — the minimal shape
 
@@ -97,8 +96,9 @@ entrypoints:
 
 One file per stage served, each a self-contained script with its own `main()`;
 no shared "framework" between them beyond the parser helpers. An entrypoint
-value can be a command plus a script, which is how the profiled variants reuse
-the same entrypoint file.
+value can be a launcher plus a script, which is how the profiled variants reuse
+the same entrypoint file. Entrypoint keys are not held to the identifier rule
+(`pca-prof` passes `ob validate module --strict` on 0.8.3); module ids are.
 
 `pca.py` is 234 lines and **most of it is a docstring** recording a measurement:
 that one advertised solver choice is silently coerced by the upstream library
@@ -111,15 +111,16 @@ style; the principle is not):
 
 ```python
 p = argparse.ArgumentParser(description="PCA module (scanpy-backed)")
-cli.add_base_args(p)             # --output_dir, --name
+cli.add_base_args(p)             # --output_dir, --name (pre-0.8; now --output)
 cli.add_stage_args(p, "PCA")     # the stage inputs
 p.add_argument("--n_components", type=int, required=True)
 p.add_argument("--random_seed", type=int, required=True)
 ```
 
 The shared contract is injected; the method's own knobs stay hand-written and
-visible in the file that uses them. Without the boilerplate, the generated
-`ob create module` parser plays the role of the first two lines.
+visible in the file that uses them. Without the boilerplate, the input flags
+from `ob create module` plus the canonical `--output` parser play the role of
+the first two lines.
 
 `pixi.toml` is the canonical packaging example (dependencies pinned with both
 bounds, a `dev` feature with `no-default-feature = true` so tooling does not
