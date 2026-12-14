@@ -14,16 +14,19 @@
 
 ## Decided
 
-- **`api_version`: 0.7.0 is the default; 0.4.0 is an opt-in escape hatch.** The skills
-  propose `0.7.0` on every plan they touch and explain the bump. If the author asks for
+- **`api_version`: 0.8.0 is the minimum; 0.4.0 is an opt-in escape hatch.** The skills
+  propose `0.8.0` on every plan they touch and explain the bump (migration:
+  `omnibenchmark-migrate`); a plan already at 0.9.0 stays there. If the author asks for
   legacy compatibility, the pin is written explicitly as `api_version: "0.4.0"` (never
   left absent) together with the reason and the condition that would unpin it. See
   `skills/omnibenchmark-plan/SKILL.md`.
-- **Modules keep an `entrypoints: default:` alias.** Mandatory for now. Without it
-  `ob validate module --strict` exits 1 on every module with named entrypoints; adding an
-  alias for the primary entrypoint takes the same module to exit 0 (verified on `scanpy`).
-  It is a workaround for a validator that assumes one entrypoint per module, and it is
-  what makes `--strict` usable in CI at all. Revisit if issue 10 below is fixed upstream.
+- **No `entrypoints: default:` alias needed.** Since ob 0.8.3 `ob validate module --strict`
+  passes a module whose entrypoints are all named (verified); it checks instead that each
+  entrypoint's script exists. Keep `default:` only where a plan binds no `entrypoint:`.
+- **Modules write to `--output <id>=<path>`.** Named outputs (design 009, api 0.8.0)
+  replaced the old `--name` contract: the module no longer builds file names, so the
+  `{dataset}` vs `{name}` template question is gone. `--output_dir`/`--name` are still
+  passed until api 0.10; modules tolerate and ignore them.
 
 ## Unresolved design questions
 
@@ -31,18 +34,11 @@ These came out of authoring and need a decision from the benchmark maintainers. 
 changes what the skills tell a module author to do, so they are worth settling before the
 next batch of ports.
 
-### 1. The `--name` contract — highest impact
+### 1. The `--name` contract — resolved by named outputs
 
-At `api_version <= 0.4.0` the Snakemake backend passes the **dataset id** as `--name`, as
-an explicitly commented workaround slated for removal. From 0.5.0 it passes the **module's
-own id**. Every current omni-scrna module writes `<name>_<suffix>` against a plan template
-declaring `{dataset}_<suffix>`, so those modules write a filename the plan does not declare
-once the workaround goes. `ob validate plan` cannot detect this.
-
-Options: (a) plans declare `{name}_...` templates; (b) modules parse the dataset out of
-`--output_dir`; (c) wait for a new reserved parameter carrying the dataset. Until this is
-settled both the module and wrapping skills tell the author to agree it with the plan
-author rather than assuming.
+Resolved at api 0.8.0 (design 009, see "Decided"). Below 0.8.0 the old problem stands
+(`--name` is the dataset id up to 0.4.0, the module id from 0.5.0); the answer is to
+migrate, not to patch templates.
 
 ### 2. Stage id naming
 
@@ -50,10 +46,9 @@ author rather than assuming.
 `six-embedding-metrics`; the live plan and `schema/*.json` use `FILT` / `PCA` / `EMBED-M`;
 `validators/` contains both styles. Which is canonical?
 
-### 3. `--strict` in CI — decided, see "Decided" above
+### 3. `--strict` in CI — resolved
 
-Resolved: keep a `default:` alias. Retained here because the upstream check should still
-learn about named entrypoints (issue 10), at which point the alias becomes unnecessary.
+Upstream fixed (issue 10); `--strict` is safe for `ob validate plan` and `ob validate module`.
 
 ### 4. Environment drift between modules and the plan
 
@@ -64,11 +59,10 @@ differs from the `scanpy` module's export (`python-igraph >=1.0.0,<2` vs `>=0.11
 `pip:` block). Only 6 of the plan's 18 env files carry the banner. Is "diff and copy by
 hand" the intended process, or should a bot own it?
 
-### 5. `metric_collectors:`
+### 5. `metric_collectors:` — resolved
 
-Still a model field; design 010 calls it a global gather that should eventually be
-deprecated. The skills currently present `gather` at 0.7.0 as the preferred route and
-`metric_collectors` as legacy. Confirm or correct.
+Removed at api 0.8.0 (`ob validate plan` reports `removed`); a stage with `gather:` and no
+`group_by` is the replacement.
 
 ### 6. New-module bootstrap order
 
@@ -112,7 +106,5 @@ Found while authoring; all verified against the `gather-lean-3` checkout.
    second.
 9. The plan repo's validators print OK/FAIL but exit 0 regardless, so CI use needs a grep
    on output rather than the exit status.
-10. `ob validate module` requires an `entrypoints: default:` key even when the module
-    declares named entrypoints, so `--strict` fails on every real module. Modules are now
-    told to carry a duplicate `default:` alias purely to satisfy it; the check should
-    accept a manifest whose entrypoints are all named.
+10. Fixed in ob 0.8.3: `ob validate module` no longer requires an `entrypoints: default:`
+    key.

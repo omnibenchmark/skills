@@ -1,5 +1,12 @@
 # Migrating a plan to `api_version: "0.7.0"`
 
+> **History.** This records the 0.4 → 0.7 step. The target is now 0.8.0, and
+> `ob create benchmark` writes an `api_version` (0.9.0) itself; statements
+> below about 0.7.0 being the convention, or the scaffold omitting the key,
+> are out of date. To migrate a plan today, use the `omnibenchmark-migrate`
+> skill (`references/to-0.8.md`), which points back here for what 0.7.0
+> changed on the way.
+
 The convention is **0.7.0 everywhere, migrate on sight**: any plan you open,
 check; any plan you write, declare.
 

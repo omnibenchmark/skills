@@ -5,10 +5,10 @@ the same stage (`PCA`): one HDF5 input, an embedding TSV and (in the later
 arms) a loadings TSV. Comparing them is the fastest way to see what is
 essential and what is incidental.
 
-> These repos are legacy on the plan side (`api_version: "0.4.0"`, no
-> `provides`/`requires`/`gather`). Read them for module structure and wrapper
-> logic only; the plan contract's authority is design doc
-> `004-yaml-specification.md` in `omnibenchmark/omnibenchmark`.
+> These repos are legacy on the plan side (`api_version: "0.4.0"`) and in their
+> CLI (filenames built from `--output_dir`/`--name`). Read them for wrapper logic
+> only; the plan contract's authority is design doc `004-yaml-specification.md`
+> in `omnibenchmark/omnibenchmark`, the module CLI's is 009 (`--output id=path`).
 
 Sizes, measured (total lines / lines that are neither blank nor comment):
 
@@ -171,8 +171,9 @@ a framework.
 - One function is the method; it is called once, from a small function that
   takes the matrix and the parsed args and returns plain data.
 - The full command line and every parsed argument are printed at start-up.
-- Output filenames are built as `{output_dir}/{name}_<declared>.tsv` from the
-  two arguments Omnibenchmark always passes.
+- Output filenames are built as `{output_dir}/{name}_<declared>.tsv` — the
+  pre-0.8 contract. Under api ≥ 0.8.0 each file goes to the path in its
+  `--output <id>=<path>` flag instead; port that, keep the rest.
 - Ids are attached explicitly (`rownames(embedding) <- colnames(X)`), because
   the output tables are keyed by them.
 - Every non-obvious choice — centering, orientation, read path, solver

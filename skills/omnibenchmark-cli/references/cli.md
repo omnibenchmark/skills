@@ -1,8 +1,8 @@
-<!-- ob-version: OmniBenchmark CLI, version 0.7.0 -->
+<!-- ob-version: OmniBenchmark CLI, version 0.8.3 -->
 
 # `ob` command reference
 
-Generated from the installed binary (`ob --version` → `OmniBenchmark CLI, version 0.7.0`) by
+Generated from the installed binary (`ob --version` → `OmniBenchmark CLI, version 0.8.3`) by
 `scripts/refresh_cli_reference.py`. Do not edit by hand.
 
 ## Commands
@@ -11,10 +11,12 @@ Generated from the installed binary (`ob --version` → `OmniBenchmark CLI, vers
 - [`ob cite`](#ob-cite)
 - [`ob collect`](#ob-collect)
 - [`ob collect performance`](#ob-collect-performance)
+- [`ob config`](#ob-config)
 - [`ob create`](#ob-create)
 - [`ob create benchmark`](#ob-create-benchmark)
 - [`ob create module`](#ob-create-module)
 - [`ob describe`](#ob-describe)
+- [`ob describe plan`](#ob-describe-plan)
 - [`ob describe snakemake`](#ob-describe-snakemake)
 - [`ob describe status`](#ob-describe-status)
 - [`ob describe topology`](#ob-describe-topology)
@@ -30,8 +32,10 @@ Generated from the installed binary (`ob --version` → `OmniBenchmark CLI, vers
 - [`ob remote version diff`](#ob-remote-version-diff)
 - [`ob remote version list`](#ob-remote-version-list)
 - [`ob run`](#ob-run)
+- [`ob schema`](#ob-schema)
 - [`ob validate`](#ob-validate)
 - [`ob validate module`](#ob-validate-module)
+- [`ob validate outputs`](#ob-validate-outputs)
 - [`ob validate plan`](#ob-validate-plan)
 - [`ob archive`](#ob-archive)
 - [`ob dashboard`](#ob-dashboard)
@@ -52,11 +56,13 @@ Commands:
   cite         Extract citation metadata from CITATION.cff...
   collect      Gather scattered benchmark artefacts into...
     collect performance Gather all performance.txt files into a...
+  config       Get or set a setting, e.g.
   create       Create new benchmarks or modules from templates.
     create benchmark  Create a new benchmark from a template.
     create module     Create a new module from a template.
   describe     Describe benchmarks and/or information about them.
     describe snakemake  Export a snakemake computational graph to...
+    describe plan       Print a plan's identity: id, version,...
     describe topology   Export benchmark topology to MERMAID...
     describe status     Show the status of a benchmark.
   remote       Manage remote storage.
@@ -64,9 +70,11 @@ Commands:
     remote version    Manage benchmark versions.
     remote policy     Manage storage policies. (DEPRECATED)
   run          Run a benchmark.
+  schema       Print the JSON schema of a benchmark plan, for...
   validate     Validate benchmarks and modules.
     validate plan       Validate benchmark YAML plan structure.
-    validate module     Validate module (metadata, try to run).
+    validate module     Validate module metadata and its...
+    validate outputs    Run output validators against a...
   archive      Archive a benchmark and its artifacts.
   dashboard    Generate a dashboard from benchmark results.
 ```
@@ -124,6 +132,22 @@ Options:
   -o, --out-dir PATH    Output directory containing benchmark results
                         (default: out).
   --help                Show this message and exit.
+```
+
+## `ob config`
+
+```text
+Usage: ob config [OPTIONS] [KEY] [VALUE]
+
+  Get or set a setting, e.g. `ob config user.name "Ada Lovelace"`.
+
+  KEY is `section.name`. With VALUE, the setting is written to the config
+  file; without, its current value is printed. `--unset` removes it.
+
+Options:
+  -l, --list  List all settings.
+  --unset     Remove KEY from the config file.
+  --help      Show this message and exit.
 ```
 
 ## `ob create`
@@ -216,9 +240,38 @@ Options:
   --help                Show this message and exit.
 
 Commands:
+  plan       Print a plan's identity: id, version, api_version,...
   snakemake  Export a snakemake computational graph to dot format.
   status     Show the status of a benchmark.
   topology   Export benchmark topology to MERMAID diagram format.
+```
+
+## `ob describe plan`
+
+```text
+Usage: ob describe plan [OPTIONS] [BENCHMARK]
+
+  Print a plan's identity: id, version, api_version, summary_hash, provenance.
+
+  summary_hash is the SHA-256 of the plan's execution-relevant fields, the one
+  run records carry, so other tools can match runs to a plan file. It reads
+  the plan only: no modules are fetched.
+
+  With --symbols, print the ids of the plan and their places instead.
+
+  BENCHMARK: Path to benchmark YAML file.
+
+Options:
+  --debug / --no-debug   Enable debug mode
+  --json                 Print as JSON.
+  --symbols              List the ids the plan declares (environments, stages,
+                         modules, outputs, labels, captures) and where it
+                         names them, for editors. The plan must be valid YAML;
+                         it need not pass `ob validate plan`.
+  --stdin-filename PATH  With --symbols: read the plan from stdin, e.g. an
+                         unsaved editor buffer. PATH names it in messages and
+                         need not exist.
+  --help                 Show this message and exit.
 ```
 
 ## `ob describe snakemake`
@@ -252,8 +305,12 @@ Options:
   --logs                Show logs for missing files in the status report.
   --json                Return the status report as JSON.
   --html                Return the status report as HTML.
-  --html-file TEXT      Output HTML file name.
-  --force               If HTML file exists, overwrite it.
+  --html-file TEXT      Output HTML path (default: <out-
+                        dir>/status_report.html).
+  --force               Overwrite an existing --html-file (the default report
+                        is always rewritten).
+  --watch SECONDS       Refresh the text report every SECONDS until all
+                        outputs exist.  [x>0]
   --help                Show this message and exit.
 ```
 
@@ -495,6 +552,11 @@ Options:
   -d, --dry                Dry run (only generate Snakefile, don't execute).
   -k, --continue-on-error  Go on with independent jobs if a job fails (--keep-
                            going in snakemake).
+  --timeout TEXT           Kill a module that runs longer, e.g. 90s, 30m, 2h,
+                           1d; it is recorded as timed out.
+  --retry-failed TEXT      Rerun nodes that failed in an earlier run;
+                           optionally only these kinds, e.g.
+                           timed_out,crashed.
   --out-dir TEXT           Output folder name. Default: `out`
   --dirty                  Allow local path module references with uncommitted
                            changes. Use for development only.
@@ -535,6 +597,40 @@ Options:
   --help                   Show this message and exit.
 ```
 
+## `ob schema`
+
+```text
+Usage: ob schema [OPTIONS]
+
+  Print the JSON schema of a benchmark plan, for editors.
+
+  An editor with YAML support uses it to complete keys and values, show a
+  field's description on hover and mark misspelled keys while you type. Save
+  it and name it in the first line of a plan:
+
+      ob schema -o plan.schema.json
+      # yaml-language-server: $schema=plan.schema.json
+
+  The schema marks a field that the `api_version` of the plan does not have.
+  It checks structure only. `ob validate plan` checks the rest.
+
+  With --module, the schema is that of a module's omnibenchmark.yaml:
+
+      ob schema --module -o module.schema.json
+      # yaml-language-server: $schema=module.schema.json
+
+Options:
+  --api-version [0.1.0|0.2.0|0.3.0|0.4.0|0.5.0|0.6.0|0.7.0|0.8.0|0.9.0]
+                                  Check every plan as one of this api version.
+                                  Default: the `api_version` each plan
+                                  declares.
+  --module                        Print the schema of a module's
+                                  omnibenchmark.yaml instead of the plan's.
+  -o, --output FILE               Write the schema to this file. Default:
+                                  print it.
+  --help                          Show this message and exit.
+```
+
 ## `ob validate`
 
 ```text
@@ -547,8 +643,9 @@ Options:
   --help                Show this message and exit.
 
 Commands:
-  module  Validate module (metadata, try to run).
-  plan    Validate benchmark YAML plan structure.
+  module   Validate module metadata and its omnibenchmark.yaml.
+  outputs  Run output validators against a benchmark's produced files.
+  plan     Validate benchmark YAML plan structure.
 ```
 
 ## `ob validate module`
@@ -556,36 +653,127 @@ Commands:
 ```text
 Usage: ob validate module [OPTIONS] [PATH]
 
-  Validate module (metadata, try to run).
+  Validate module metadata and its omnibenchmark.yaml.
 
   Validates a module repository at PATH. Defaults to current directory if not
   specified.
 
-  Checks: - Required files exist (CITATION.cff, LICENSE, omnibenchmark.yaml) -
-  CITATION.cff is valid and has required fields - License consistency between
-  CITATION.cff and LICENSE file
+  Checks:
+  - omnibenchmark.yaml exists, names at least one entrypoint, and every
+    entrypoint's script is in the repository
+  - Required files exist (CITATION.cff, LICENSE)
+  - CITATION.cff is valid and has required fields
+  - License consistency between CITATION.cff and LICENSE file
 
-  By default, shows warnings but doesn't fail. Use --strict to fail on
-  warnings.
+  A problem in omnibenchmark.yaml is an error: `ob run` would stop on it. The
+  other findings are warnings by default. Use --strict to fail on warnings
+  too.
 
 Options:
-  --strict  Treat warnings as errors and fail on any validation issue.
-  --help    Show this message and exit.
+  --strict                  Treat warnings as errors and fail on any
+                            validation issue.
+  --format [text|gcc|json]  text: readable report. gcc: one 'file:line:col:
+                            severity: message' line per finding, for editors
+                            and CI. json: findings with ranges and codes.
+                            [default: text]
+  --stdin-filename PATH     Read an omnibenchmark.yaml from stdin, e.g. an
+                            unsaved editor buffer, and check that file alone
+                            as if saved at PATH: its scripts are looked for
+                            beside PATH. PATH need not exist.
+  --help                    Show this message and exit.
+```
+
+## `ob validate outputs`
+
+```text
+Usage: ob validate outputs [OPTIONS] BENCHMARK
+
+  Run output validators against a benchmark's produced files.
+
+  Generates a wildcard Snakefile under ``out/.validation/`` and runs the
+  validators declared on each produced output, in the environment named by the
+  plan's ``validators.env``. Pass/fail is recorded per output (exit code) for
+  the status report to display.
+
+Options:
+  --out-dir TEXT       Output folder to validate.
+  -c, --cores INTEGER  Snakemake cores.
+  --force              Re-validate everything (--forceall).
+  --help               Show this message and exit.
 ```
 
 ## `ob validate plan`
 
 ```text
-Usage: ob validate plan [OPTIONS] BENCHMARK
+Usage: ob validate plan [OPTIONS] [BENCHMARK]
 
   Validate benchmark YAML plan structure.
 
-  Checks: - YAML syntax is valid - Required fields are present - Data types
-  are correct - References between stages/modules are valid - Software
-  environment backends are properly configured
+  Checks:
+  - YAML syntax is valid
+  - Required fields are present
+  - Data types are correct
+  - References between stages/modules are valid
+  - Software environment backends are properly configured
+
+  Exits with 1 when any error is found, or any warning with --strict.
+  Diagnostics dropped by --ignore or --select count for neither.
 
 Options:
-  --help  Show this message and exit.
+  --format [text|gcc|json]  text: readable report. gcc: one 'file:line:col:
+                            severity: message' line per finding, for editors
+                            and CI. json: findings with ranges and codes.
+                            [default: text]
+  --strict                  Exit with 1 on warnings too.
+  --ignore CODE[,CODE...]   Drop diagnostics with these codes; comma-separated
+                            or repeated. --ignore missing-file skips the file
+                            system checks. Codes: yaml-syntax, io, missing-
+                            field, invalid-type, invalid-value, invalid-id,
+                            invalid-path, invalid-environment, duplicate-id,
+                            duplicate-label, reserved-label, unknown-input,
+                            unknown-output, unknown-environment, unknown-
+                            stage, unknown-label, unknown-module, unknown-
+                            capture, unknown-key, unsatisfiable-exclude,
+                            requires-api-version, removed, missing-file,
+                            deprecated, inconsistent-parameters, large-range,
+                            warning, internal.
+  --select CODE[,CODE...]   Keep only diagnostics with these codes; comma-
+                            separated or repeated. Codes as for --ignore.
+  --stdin-filename PATH     Read the plan from stdin, e.g. an unsaved editor
+                            buffer, and check it as if saved at PATH:
+                            diagnostics name PATH and relative files resolve
+                            against its directory. PATH need not exist.
+  --help                    Show this message and exit.
+
+  Diagnostic codes:
+    yaml-syntax            the file is not valid YAML
+    io                     the plan file cannot be read
+    missing-field          a required field is missing
+    invalid-type           a value is not of the type its field takes
+    invalid-value          a value breaks a rule of the plan
+    invalid-id             an id has characters outside letters, digits and _
+    invalid-path           an output path is empty or absolute
+    invalid-environment    an environment lacks a definition for the backend
+    duplicate-id           a stage id is used twice, or a module id within a stage
+    duplicate-label        two stages provide the same label
+    reserved-label         a provided label is reserved or a stage id
+    unknown-input          an input names no output of an earlier stage
+    unknown-output         a gather names no known output
+    unknown-environment    a software_environment is not declared
+    unknown-stage          group_by names no stage
+    unknown-label          a module binds or requires a label no stage provides
+    unknown-module         an exclude names no module (warning)
+    unknown-capture        over names no foreach capture
+    unknown-key            a key no field reads
+    unsatisfiable-exclude  an exclude removes every combination
+    requires-api-version   a feature needs a newer api_version
+    removed                a field removed at this api_version
+    missing-file           an environment file or validator script is missing
+    deprecated             a deprecated form (warning)
+    inconsistent-parameters parameter items set different keys (warning)
+    large-range            a parameter range expands to many nodes (warning)
+    warning                any other warning
+    internal               an unexpected error in ob itself
 ```
 
 ## `ob archive`

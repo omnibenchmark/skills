@@ -15,7 +15,7 @@ envs/<name>.yml      <- generated. Never hand-edit. This is what the plan consum
 ```
 
 The benchmark plan's `software_environments` entries point at a conda YAML
-(`{name: ..., conda: envs/x.yml}`), and `ob run` hands that YAML to snakemake's
+(`software_environments: {<id>: {description: ..., conda: envs/x.yml}}`), and `ob run` hands that YAML to snakemake's
 conda backend. Pixi is not in that path at run time — it is the authoring tool
 that produces the YAML. So the module gets pixi's solver, task runner and
 lockfile while the benchmark keeps a plain conda environment file it can build

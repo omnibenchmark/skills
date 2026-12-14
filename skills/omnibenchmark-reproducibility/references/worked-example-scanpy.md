@@ -3,9 +3,11 @@
 The module is `omni-scrna/scanpy`, entrypoint `pca`, at commit `7827695`. The
 run used linux-64 x86_64 (AMD Zen 4) on 2026-09-30, first with `ob` 0.6.0
 (plan at `api_version: "0.4.0"`) and then with the 0.7.0 release (plan at
-`"0.7.0"`, the template in SKILL.md §4). Both gave the same verdict, and the
-two versions' outputs for the same parameter hash were byte-identical. A
-0.7.0 replicate takes about a minute once the conda environment exists.
+`"0.7.0"`). Both gave the same verdict, and the two versions' outputs for the
+same parameter hash were byte-identical. A replicate takes about a minute once
+the conda environment exists. The paths below are the 0.7.0 nested layout; on
+api 0.8.0 (SKILL.md §4) the module writes to `--output id=PATH` and the
+comparison goes through `rep*/by-params`, with the same procedure.
 
 ## Audit (§1)
 
@@ -28,8 +30,7 @@ No code change was needed. The seed and the thread count were already exposed.
   `libopenblas 0.3.32 pthreads`.
 - Input was a fixture module copying `rapids-singlecell/tests/data/datasets_normalized_selected.h5`
   (3,779 cells × 2,000 genes, sparse). The PCA stage's output ids came from
-  `split-stages-plan`, with the templates rewritten from `{dataset}_…` to
-  `{name}_…` for 0.7.0.
+  `split-stages-plan`; at 0.8.0 their paths are constants (`embedding.tsv`).
 - Arms: `arpack` sparse, `full` dense, and `randomized` dense, each with seeds
   {1, 2}, and `blas_threads: [1, 4]` on the two dense arms. That is 10 PCA jobs
   per replicate.
@@ -65,9 +66,12 @@ irrelevant. Not tested: osx-arm64, MKL, and cross-machine runs (A tier).
    without `--include` reports 39 DIFFERENT files (timings, obkit event
    logs, Snakemake logs, metadata) and 58,242 MISSING (the conda environment
    Snakemake built inside the first out-dir). None of them is a result.
-   Compare `rep*/DATA` with `--include` set to the declared outputs.
+   Compare `rep*/DATA` (0.8.0: `rep*/by-params`) with `--include` set to the
+   declared outputs.
 3. **`--dirty` is required** for local-path modules, even clean ones.
 4. **Template/`api_version` mismatch.** The first draft of the skill's
    template declared `api_version: "0.7.0"` with `{dataset}_…` paths. Against
-   this module, which writes `<--name>_…`, that is a missing output. At 0.7.0
-   the template is `{name}_…`.
+   this module, which wrote `<--name>_…`, that is a missing output. From
+   0.8.0 the module writes where `--output` says, so a path template can no
+   longer disagree with the module's own naming; a pre-0.8 module that
+   ignores `--output` fails the same way.

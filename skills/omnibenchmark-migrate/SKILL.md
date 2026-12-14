@@ -21,6 +21,12 @@ migration once, to the target.
 
 A plan with no `api_version:` key is 0.4.0.
 
+ob 0.8.3 also accepts api 0.9.0, which adds list-form
+`gather.group_by: [S, T]` and `{a..b}` ranges in parameter values (spec 004
+§3.5, §3.12; below 0.9.0 a `{a..b}` string stays literal, with no warning),
+and `ob create benchmark` writes `"0.9.0"`. Migrate to 0.8.0;
+bump to 0.9.0 only for those two features, and leave a 0.9.0 plan as it is.
+
 ## Method
 
 Work on local clones and pin local commits (`url: /abs/path`, `commit: <sha>`,

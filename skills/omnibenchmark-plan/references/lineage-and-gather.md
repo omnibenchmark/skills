@@ -1,6 +1,6 @@
-# Lineage labels, joins and `gather` (api ≥ 0.7.0)
+# Lineage labels, joins and `gather` (api ≥ 0.7.0; 0.8.0 changes)
 
-The three 0.7.0 additions answer three different questions:
+Three mechanisms, three different questions:
 
 | Question | Mechanism |
 |---|---|
@@ -10,7 +10,8 @@ The three 0.7.0 additions answer three different questions:
 
 Specs: `docs/design/004-yaml-specification.md` §3.9–3.12 (the YAML surface),
 `008-filtering.md` (gating rationale and diagnostics), `010-gather.md` (the
-gather model), all in `omnibenchmark/omnibenchmark`.
+gather model; §3.2.1, §3.5 for the 0.8.0 changes), `007-output-layout.md`
+§3.1.6 (gather directories), all in `omnibenchmark/omnibenchmark`.
 
 ## Lineage labels
 
@@ -26,7 +27,7 @@ stages:
         provides: {dataset_size: sm, species: human}
       - id: big_mouse
         provides: {dataset_size: lg, species: mouse}
-    outputs: [{id: rawdata_h5ad, path: "{dataset}.h5ad"}]
+    outputs: [{id: rawdata_h5ad, path: data.h5ad}]
 
   - id: METHODS
     inputs: [rawdata_h5ad]
@@ -78,7 +79,7 @@ with `xs|sm|md|lg|xl`; `species: human|mouse`; `treatment: ctrl|drug`.
 ## Capability gating
 
 ```yaml
-      - id: pc-rcppml-gpu
+      - id: pc_rcppml_gpu
         requires_capabilities: [gpu]
 ```
 
@@ -104,8 +105,8 @@ compatible combination.
 ```yaml
   - id: COMPARE
     inputs:
-      - method_a.result          # branch A
-      - method_b.result          # branch B
+      - method_a_result          # branch A
+      - method_b_result          # branch B
 ```
 
 - Branches pair only when their lineages agree at every stage they share, so a
@@ -131,42 +132,53 @@ consumer of that id, the files are interchangeable.
   written, consumers bind to the nearer producer.
 - A `gather` ignores shadowing and collects every producer.
 
-Duplicate output ids are therefore *not* a validation error, while duplicate
-stage ids and duplicate module ids are.
+Duplicate output ids across stages are therefore *not* a validation error;
+duplicate stage ids are (and duplicate module ids should be, but are not
+caught — `plan-reference.md`).
 
 ## `gather`
 
 ```yaml
   - id: SUMMARY
+    inputs: [rawdata_h5ad]              # optional, grouped gather only (0.8.0)
     gather:
-      - from: clusters_tsv        # output id; every producer is a member
-        group_by: DATA            # stage id; partition by ancestor module
+      group_by: DATA                    # stage id; one gather per DATA node
+      from: [clusters_tsv]              # output id(s); every producer is a member
     modules:
       - id: summarizer
-        software_environment: metrics
         repository: {url: "...", commit: "..."}
     outputs:
       - id: summary_tsv
-        path: "{DATA}_summary.tsv"     # the group value
+        path: summary.tsv
 ```
 
-`gather:` replaces `inputs:` for that stage.
+The mapping is short for the list form `[{from: clusters_tsv, group_by:
+DATA}]`, which stays valid. All entries on a stage share one `group_by` and one
+`path`; "no `group_by`" counts as one value.
 
-**Grouping is structural**, over the existing chain: members are partitioned by
-the ancestor **module** id of the `group_by` stage, so several parameter
-expansions of one upstream module land in the same group. Per-parameter
-grouping is not available yet.
+**Grouping (api ≥ 0.8.0) is by node.** `group_by: S` gives one gather per
+ancestor **node** of S — module *and* parameters — and the gather is that
+node's child: it keeps S's lineage and labels, binds `{S}` to the S module id,
+and its directory nests under the S node's. Below 0.8.0 grouping was by
+ancestor **module** id and the gather cut the chain (rooted at
+`<STAGE>/<group>/…`, one label left). At 0.9.0 `group_by: [S, T]` keys by the
+node of the shallowest listed stage plus module and parameters at the others
+(010 §3.2.2); in a 0.8.0 plan a list is a `requires-api-version` error.
 
-**Omit `group_by`** for the global form: every producer in one node, no group
-segment in the path. That is exactly what a `metric_collector` is — the two
-line up field for field, and at 0.7.0 the gather form is preferable because its
-outputs are registered and downstream stages can chain off them.
+**Omit `group_by`** for the global form: every producer in one node at the top
+of `out/`. That is what a `metric_collector` was; collectors are rejected from
+0.8.0.
 
-**Rules:** `from` must have at least one producer; all entries on a stage share
-one `group_by` (and "none" counts as one value); `requires` on a gather module
-is rejected — move it to the modules producing the gathered id, where it
-decides which members are collected; `group_by` may not name a stage called
-`name` or `dataset`.
+**Own inputs.** A grouped gather has one lineage, so from 0.8.0 it may declare
+`inputs:`, resolved from the group node or its ancestors and passed as ordinary
+`--<id> <path>` flags. A global gather may not (`… declares `inputs:` on a
+global gather …`).
+
+**Rules:** `from` must name a produced id (a typo gets a suggestion); with
+several `from` ids, only nodes producing **all** of them are members (ob warns
+with the count); `requires` on a gather module is rejected — move it to the
+producers, where it decides which members are collected; `group_by` may not
+name a stage called `name` or `dataset`.
 
 **Membership is computed after pruning**, in this order:
 
@@ -174,41 +186,46 @@ decides which members are collected; `group_by` may not name a stage called
 exclude → requires → capability gates → gather membership → group_by partition
 ```
 
-An empty group produces a warning and no node. If a stage has several `gather`
-entries and only *some* are populated for a group, that is a plan-time error —
-the module's CLI would be missing a flag.
+An empty group produces a warning and no node. An `exclude` pairing the gather
+module with a member's lineage drops that member only. With `ob run -k`, failed
+members are left out and listed under `failed` in the manifest (design 014).
 
-### What the gather module is invoked with
+### What the gather module is invoked with (api ≥ 0.8.0)
 
-One flag per gather entry, named after the output id, carrying **every** member
-path:
+One manifest path instead of member paths (verified on a dry run):
 
 ```
 ./<entrypoint> --output_dir <dir> --name summarizer \
-    --clusters_tsv /abs/a.tsv /abs/b.tsv /abs/c.tsv \
+    --output summary_tsv=/abs/…/summary.tsv \
+    --from-files /abs/<node dir>/lineage.json \
+    --rawdata_h5ad /abs/…/data.h5ad \
     [param flags]
 ```
 
-So a gather module's parser needs `nargs='+'` on that flag — which is what
-`ob create module --benchmark <plan> --for-stage <stage>` generates. Member
-order is deterministic across runs but carries no meaning; identify members by
-path, not position.
+The manifest is `lineage.json` version 2: `members[]`, each with `node_id`,
+`commit`, `dir`, `files` (`{output_id: abs path}`) and `lineage` (root first:
+`{node_id, stage, module, params, parameters}`; the member itself is the last
+entry). Look entries up by stage, not position; member order carries no
+meaning. A gather module runs from its own checkout, and gathers are timed
+(`ob collect performance` has rows for them).
 
-### The cut
+Below 0.8.0 the module instead got `--<id> p1 p2 …` (one `nargs='+'` flag per
+entry) and could read `lineage.json` from `--output_dir`.
 
-A gather **cuts the lineage chain**. Its node has no parent; it carries exactly
-one label — the `group_by` stage id, bound to the group value — and referencing
-any other label in its output template is a plan-time error. Its outputs root
-at the stage id:
+### Where it lands (007 §3.1.6)
 
 ```
-<STAGE>/<group>/<module>/<params>/…        # grouped
-<STAGE>/<module>/<params>/…                # global (no group_by)
+out/<S node dir>/<stage>.<module>[.<hash>][-<digest>]/   # group_by: S
+out/<stage>.<module>[.<hash>][-<digest>]/                # global
+out/<S node dir>/<path>/        out/<path>/              # with `path:`
 ```
 
-Because the path no longer encodes the contributing nodes, the member list is
-written to a `lineage.json` sidecar next to the outputs. Downstream stages
-chain off a gather normally (scatter after gather).
+`-<digest>` is the member-set digest of a gather with more than one member, so
+a pruned run (`--filter`, capabilities) gets its own directory. A `path:` has
+no digest: a pruned run overwrites it. `path:` may not reuse another node's
+directory, be absolute, use `.`/`..`, start with a reserved name (`by-params`,
+dot-dirs) or read as a node segment. Downstream stages chain off a gather
+normally (scatter after gather).
 
 ## Choosing between them
 
