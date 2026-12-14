@@ -71,7 +71,7 @@ then has no inputs at all.
 ### api_version
 
 The comparison is numeric. `APIVersion.latest()` is `0.9.0` in ob 0.8.3; 0.9.0
-adds only list-form `gather.group_by`. An absent `api_version:` key defaults
+adds list-form `gather.group_by` and `{a..b}` parameter ranges. An absent `api_version:` key defaults
 to `0.4.0` with no finding. Below 0.7.0, fan-in (diamond) input joins are
 rejected as `requires-api-version`; from 0.7.0 they are legal. Below 0.8.0,
 `metric_collectors` still validate and invalid ids are warnings.
